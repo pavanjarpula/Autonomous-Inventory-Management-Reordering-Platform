@@ -2,9 +2,12 @@
 Enhanced Human-in-the-Loop (HITL) patterns for SellerSense.
 
 Implements:
-1. Per-item interrupts for independent approve/reject decisions
-2. Auto-approval for low-risk items based on confidence thresholds
+1. Per-item classification of approve/reject candidates (not a LangGraph interrupt)
+2. Auto-approval eligibility for low-risk items based on confidence thresholds
 3. WhatsApp/Email notification via Twilio
+
+The graph's only real interrupt is one batch-level pause in graph.py. Nothing in
+this module pauses or resumes a graph; it only classifies recommendations.
 
 LangSmith: all operations are traceable via LangSmith tracing (trace_run()).
 """
@@ -470,22 +473,22 @@ class WhatsAppNotifier:
         return self.send_email(to_email, subject, html_content)
 
 
-# ---- Per-item Interrupt Pattern ----
+# ---- Per-item Classification ----
 
-def per_item_interrupt(
+def classify_per_item_decisions(
     recommendations: list[dict],
     auto_approve_engine: AutoApprovalEngine | None = None,
 ) -> dict:
     """
-    Process recommendations with per-item decisions.
-    
-    Returns a structured result that can be used by the dashboard
-    to handle each item independently.
-    
+    Classify each recommendation as auto-approval eligible or needing review.
+
+    Despite the old name, this does not pause a LangGraph run: the dashboard
+    applies approve/reject decisions through feedback_agent itself.
+
     Args:
         recommendations: List of recommendation dicts
         auto_approve_engine: Optional engine for auto-approval
-    
+
     Returns:
         Dict with keys: auto_approved, needs_review, all_items, summary
     """
@@ -500,3 +503,6 @@ def per_item_interrupt(
         "all_items": recommendations,
         "summary": classification["summary"],
     }
+
+
+per_item_interrupt = classify_per_item_decisions

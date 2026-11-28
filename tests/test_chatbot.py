@@ -17,11 +17,13 @@ from chatbot import (
 
 
 class _Structured:
-    def __init__(self, response=None, raises=False):
+    def __init__(self, response=None, raises=False, prompts=None):
         self.response = response
         self.raises = raises
+        self.prompts = prompts if prompts is not None else []
 
     def invoke(self, prompt):
+        self.prompts.append(prompt)
         if self.raises:
             raise ValueError("simulated LLM failure")
         return self.response
@@ -36,12 +38,16 @@ class _FakeLLM:
         self.answer = answer
         self.intent_raises = intent_raises
         self.answer_raises = answer_raises
+        self.intent_prompts = []
+        self.answer_prompts = []
 
     def with_structured_output(self, schema):
         if schema is ChatIntent:
-            return _Structured(self.intent, raises=self.intent_raises)
+            return _Structured(self.intent, raises=self.intent_raises,
+                               prompts=self.intent_prompts)
         if schema is ChatAnswer:
-            return _Structured(self.answer, raises=self.answer_raises)
+            return _Structured(self.answer, raises=self.answer_raises,
+                               prompts=self.answer_prompts)
         raise AssertionError(f"unexpected schema requested: {schema}")
 
 
@@ -117,6 +123,22 @@ def test_answer_question_falls_back_to_facts_when_llm_fails():
     text = answer_question(_FakeLLM(answer_raises=True), "why is this low?", "I021", CONSUMPTION, CONTEXT)
     assert "Raincoat" in text
     assert "In stock right now: 0 units" in text  # fact-only fallback, in plain language
+
+
+def test_answer_question_puts_rag_context_in_the_prompt():
+    llm = _FakeLLM(answer=ChatAnswer(answer="It is low."))
+    answer_question(llm, "why is this low?", "I021", CONSUMPTION, CONTEXT,
+                    rag_context="- Raincoat sales summary: 39 units last month.")
+    prompt = llm.answer_prompts[0]
+    assert "Raincoat sales summary: 39 units last month." in prompt
+    assert "Facts:" in prompt
+
+
+def test_respond_passes_rag_context_through_to_answer_question():
+    llm = _FakeLLM(intent=ChatIntent(kind="question"), answer=ChatAnswer(answer="It is low."))
+    respond(llm, "why is raincoat low?", CONSUMPTION, CONTEXT,
+            rag_context="- Raincoat sales summary: 39 units last month.")
+    assert "Raincoat sales summary: 39 units last month." in llm.answer_prompts[0]
 
 
 # ---------------------------------------------------------------- plain_facts

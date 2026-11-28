@@ -250,8 +250,9 @@ def plain_facts(item_id: str, consumption: dict, context: dict) -> str:
 
 
 def answer_question(llm, message: str, item_id: str, consumption: dict, context: dict,
-                    parent_run_id=None) -> str:
-    """Answer a seller's question about a specific item, grounded in computed facts."""
+                    rag_context: str | None = None, parent_run_id=None) -> str:
+    """Answer a seller's question about a specific item, grounded in computed facts
+    plus any retrieved knowledge-base context."""
     c = consumption[item_id]
     with trace_run(
         "answer_question",
@@ -270,15 +271,22 @@ def answer_question(llm, message: str, item_id: str, consumption: dict, context:
         parent_run_id=parent_run_id,
     ) as run:
         facts = plain_facts(item_id, consumption, context)
+        background = ""
+        if rag_context and rag_context != "No relevant context found.":
+            background = (
+                "Relevant background retrieved from the knowledge base (background only -- "
+                "the facts below win if there's a conflict):\n"
+                f"{rag_context}\n\n"
+            )
         prompt = (
             "You are an inventory assistant answering a shop owner's question about one item "
             "in their shop. Answer in one or two short, plain sentences they'd find useful -- "
             "no jargon, no field names.\n\n"
-            "Use only the facts below and never invent a number. If they're asking whether they "
-            "need to order something, the line about what the system is recommending is the answer. "
-            "If they're asking why something was flagged, explain the reason in the facts (running "
-            "low, a festival driving demand, or selling faster than usual).\n\n"
-            f"Facts:\n{facts}\n\nTheir question: \"{message}\""
+            "Use only the facts and background below and never invent a number. If they're asking "
+            "whether they need to order something, the line about what the system is recommending "
+            "is the answer. If they're asking why something was flagged, explain the reason in the "
+            "facts (running low, a festival driving demand, or selling faster than usual).\n\n"
+            f"{background}Facts:\n{facts}\n\nTheir question: \"{message}\""
         )
         try:
             answer = llm.with_structured_output(ChatAnswer).invoke(prompt).answer
@@ -294,7 +302,8 @@ def c_name(consumption: dict, item_id: str) -> str:
     return consumption[item_id]["item_name"]
 
 
-def respond(llm, message: str, consumption: dict, context: dict) -> dict:
+def respond(llm, message: str, consumption: dict, context: dict,
+            rag_context: str | None = None) -> dict:
     """
     The single entry point. Returns one of:
       {"kind": "answer", "text": "..."}
@@ -303,6 +312,8 @@ def respond(llm, message: str, consumption: dict, context: dict) -> dict:
       {"kind": "unclear", "text": "..."}
 
     Traced as a parent span with classify_intent and answer_question as children.
+    rag_context is passed through to answer_question's prompt; it never affects
+    item resolution or quantities.
     """
     with trace_run(
         "respond",
@@ -344,7 +355,8 @@ def respond(llm, message: str, consumption: dict, context: dict) -> dict:
             return result
 
         if intent.kind == "question":
-            answer = answer_question(llm, message, item_id, consumption, context, parent_run_id=run.id)
+            answer = answer_question(llm, message, item_id, consumption, context,
+                                     rag_context=rag_context, parent_run_id=run.id)
             run._extra_outputs = {"kind": "answer", "item": item_name, "answer_preview": answer[:100]}
             return dict(kind="answer", text=answer)
 

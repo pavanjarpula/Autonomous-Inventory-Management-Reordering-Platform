@@ -455,7 +455,7 @@ alternative seed sets the plain reorder point moved by at most 24 stockout days 
 | Seller's own rule, closed-loop | **150** | **0.828** | 0.806 | ₹63,672 |
 | Recorded orders, replayed | 178 | 0.807 | 0.774 | ₹55,037 |
 | Textbook reorder point | 302 | 0.643 | 0.671 | **₹20,235** |
-| SellerSense | 171 | 0.802 | 0.805 | ₹30,837 |
+| SellerSense | 172 | 0.802 | 0.805 | ₹30,843 |
 
 **SellerSense does not beat the seller on availability.** It reaches 97% of the
 seller's fill rate on 48% of the working capital. Against the textbook reorder
@@ -465,12 +465,12 @@ rate — for about 1.5× the capital.
 State the shape of that plainly rather than defending it after the question comes.
 A shop owner's binding constraint is usually cash, not shelf space. The seller's
 rule buys its availability by holding ₹63,672 of stock; SellerSense gets within
-2.6 points of it on ₹30,837. Freeing ₹33,000 of working capital is the product,
+2.6 points of it on ₹30,843. Freeing ₹32,800 of working capital is the product,
 and it is a trade the owner currently has no way to evaluate.
 
 Clearest single case: Raincoat through the monsoon. The textbook reorder point
 never caught up with the ramp inside the window and finished at a **0.000** fill
-rate, against **0.295** with the seasonal signal and 0.216 for the seller.
+rate, against **0.288** with the seasonal signal and 0.216 for the seller.
 
 ### What changed, and why the old numbers were wrong
 
@@ -691,8 +691,9 @@ recorded values for that one policy or drop the column, which currently looks
 load-bearing and is not.
 
 **Latency.** Eight items takes roughly 78 seconds on a local 4B model. The demo
-defaults to cached responses for this reason. A hosted API is substantially faster
-and is the deployment path regardless.
+defaults to the live model when a hosted key is configured; cached responses are
+the fallback when no provider key exists (the cache file is not shipped). A hosted
+API is substantially faster and is the deployment path regardless.
 
 **Scope.** One store, synthetic data, no live marketplace integration, no WhatsApp
 delivery.

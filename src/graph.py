@@ -25,6 +25,9 @@ Two rules carried over from every earlier phase, enforced structurally here:
     item_id lookup, never from the model's own output.
   - a hallucinated item_id (one the model invents that wasn't in the input) is
     silently dropped, not trusted.
+  - every recommendation carries a deterministic confidence (computed from data
+    quality and in-transit stock, never from the model) and unit_cost_inr, so
+    hitl.AutoApprovalEngine can actually classify it.
 
 LangSmith integration: all graph nodes are traceable. Set LANGCHAIN_TRACING_V2=true
 and LANGCHAIN_API_KEY to enable tracing.
@@ -83,6 +86,24 @@ def _severity_key(c: dict) -> tuple:
     return (c["risk"] != "stockout_risk", cover if cover is not None else float("inf"))
 
 
+def _ranking_key(c: dict) -> tuple:
+    """Actionability first: an item with nothing left to order is already handled
+    by a PO, so it must not crowd out a SKU the seller still needs to buy today.
+    Within each group, keep the severity order."""
+    return (c.get("suggested_order_qty", 0) <= 0, *_severity_key(c))
+
+
+def _confidence(c: dict) -> float:
+    """Deterministic confidence that the recommended order is sound. Derived from
+    the same computed facts the quantity came from -- never from the model -- so
+    it is stable across runs and safe for AutoApprovalEngine to threshold."""
+    if c.get("days_of_cover") is None:
+        return 0.6
+    if c.get("on_order", 0) > 0 or c.get("suggested_order_qty", 0) <= 0:
+        return 0.7
+    return 0.9
+
+
 def make_gather_signals_node(sales, items, suppliers, festival_calendar, festival_overrides,
                               promotions, max_items: int = 8, params_by_item: dict | None = None,
                               purchase_orders=None):
@@ -102,7 +123,10 @@ def make_gather_signals_node(sales, items, suppliers, festival_calendar, festiva
 
     purchase_orders nets off stock already in transit. Optional so existing callers
     and tests keep working, but the dashboard passes it: without it the same order
-    is recommended every morning until the goods physically arrive."""
+    is recommended every morning until the goods physically arrive.
+
+    The cap puts items with an actual order to place ahead of items already
+    covered by a PO, then sorts by severity inside each group."""
     params_by_item = params_by_item or {}
 
     def gather_signals(state: SellerSenseState) -> dict:
@@ -119,7 +143,7 @@ def make_gather_signals_node(sales, items, suppliers, festival_calendar, festiva
                 continue
             flagged[item_id] = assessment
 
-        top_ids = sorted(flagged, key=lambda iid: _severity_key(flagged[iid]))[:max_items]
+        top_ids = sorted(flagged, key=lambda iid: _ranking_key(flagged[iid]))[:max_items]
         consumption = {iid: flagged[iid] for iid in top_ids}
         context = {
             iid: get_context(iid, as_of, items, festival_calendar, festival_overrides, promotions)
@@ -193,10 +217,11 @@ def _plain_stock_sentence(c: dict) -> str:
     return s
 
 
-def _fallback_ranking(consumption: dict) -> list[dict]:
+def _fallback_ranking(consumption: dict, cost_by_item: dict | None = None) -> list[dict]:
     """Used only if the LLM fails on every retry -- deterministic, no rationale
     beyond saying so plainly, but never blocks the graph on a model outage."""
-    ranked = sorted(consumption.values(), key=_severity_key)
+    cost_by_item = cost_by_item or {}
+    ranked = sorted(consumption.values(), key=_ranking_key)
     return [
         dict(
             item_id=c["item_id"], item_name=c["item_name"], category=c["category"],
@@ -204,6 +229,7 @@ def _fallback_ranking(consumption: dict) -> list[dict]:
             rationale=_plain_stock_sentence(c),
             suggested_order_qty=c["suggested_order_qty"], days_of_cover=c["days_of_cover"], risk=c["risk"],
             on_order=c.get("on_order", 0), arriving_in_days=c.get("arriving_in_days"),
+            unit_cost_inr=cost_by_item.get(c["item_id"], 0), confidence=_confidence(c),
             source="fallback",
         )
         for c in ranked
@@ -276,8 +302,10 @@ def _is_rationale_grounded(item_id: str, rationale: str, consumption: dict, cont
     return True
 
 
-def make_reasoning_node(llm, festival_calendar: pd.DataFrame, max_attempts: int = 3):
+def make_reasoning_node(llm, festival_calendar: pd.DataFrame, max_attempts: int = 3,
+                        cost_by_item: dict | None = None):
     structured_llm = llm.with_structured_output(RankedRecommendations)
+    cost_by_item = cost_by_item or {}
     all_festival_names = set(festival_calendar["festival_name"])
 
     def reasoning(state: SellerSenseState) -> dict:
@@ -307,7 +335,7 @@ def make_reasoning_node(llm, festival_calendar: pd.DataFrame, max_attempts: int 
                 continue
 
         if result is None:
-            return {"ranked_recommendations": _fallback_ranking(consumption)}
+            return {"ranked_recommendations": _fallback_ranking(consumption, cost_by_item)}
 
         merged = []
         seen_ids = set()
@@ -322,6 +350,7 @@ def make_reasoning_node(llm, festival_calendar: pd.DataFrame, max_attempts: int 
                 item_id=r.item_id, item_name=c["item_name"], category=c["category"],
                 urgency=r.urgency, rationale=rationale,
                 suggested_order_qty=c["suggested_order_qty"], days_of_cover=c["days_of_cover"], risk=c["risk"], on_order=c.get("on_order", 0), arriving_in_days=c.get("arriving_in_days"),
+                unit_cost_inr=cost_by_item.get(r.item_id, 0), confidence=_confidence(c),
                 source="model",
             ))
             seen_ids.add(r.item_id)
@@ -337,6 +366,7 @@ def make_reasoning_node(llm, festival_calendar: pd.DataFrame, max_attempts: int 
                 urgency="high" if c["risk"] == "stockout_risk" else "medium",
                 rationale=_safe_fallback_rationale(item_id, consumption, context),
                 suggested_order_qty=c["suggested_order_qty"], days_of_cover=c["days_of_cover"], risk=c["risk"], on_order=c.get("on_order", 0), arriving_in_days=c.get("arriving_in_days"),
+                unit_cost_inr=cost_by_item.get(item_id, 0), confidence=_confidence(c),
                 source="backfill",
             ))
         return {"ranked_recommendations": merged}
@@ -372,11 +402,14 @@ def build_graph(
         "max_items": max_items,
     }})
     
+    cost_by_item = items.set_index("item_id")["unit_cost_inr"].to_dict()
+
     graph = StateGraph(SellerSenseState)
     graph.add_node("gather_signals", make_gather_signals_node(
         sales, items, suppliers, festival_calendar, festival_overrides, promotions, max_items,
         params_by_item, purchase_orders))
-    graph.add_node("reasoning", make_reasoning_node(llm, festival_calendar))
+    graph.add_node("reasoning", make_reasoning_node(llm, festival_calendar,
+                                                    cost_by_item=cost_by_item))
     graph.add_node("human_approval", human_approval)
 
     graph.add_edge(START, "gather_signals")

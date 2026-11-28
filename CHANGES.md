@@ -25,7 +25,7 @@ file is the summary; the reasoning lives in `PROJECT_REPORT.md` sections 3, 4, 7
 | Seller's own rule, closed-loop | **150** | **0.828** | ₹63,672 |
 | Recorded orders, replayed | 178 | 0.807 | ₹55,037 |
 | Textbook reorder point | 302 | 0.643 | **₹20,235** |
-| SellerSense | 171 | 0.802 | ₹30,837 |
+| SellerSense | 172 | 0.802 | ₹30,843 |
 
 *SellerSense reaches 97% of the seller's fill rate on 48% of the working capital,
 and strictly beats a textbook reorder point on availability.*
@@ -33,11 +33,11 @@ and strictly beats a textbook reorder point on availability.*
 The old claim was an artefact, not a lie. Two defaults nobody re-examined —
 an open-loop baseline and an unweighted average — happened to point the same way.
 The new claim is narrower and true, and it is arguably the better pitch: a shop
-owner's binding constraint is cash, and this frees ₹33,000 of it.
+owner's binding constraint is cash, and this frees ₹32,800 of it.
 
 **The Umbrella showcase is gone.** With an unbiased demand estimate the textbook
 policy now catches the monsoon ramp and beats SellerSense there (0.658 vs 0.468).
-Raincoat replaces it: 0.000 for the textbook policy, 0.295 for SellerSense, 0.216
+Raincoat replaces it: 0.000 for the textbook policy, 0.288 for SellerSense, 0.216
 for the seller.
 
 ## Correctness bugs

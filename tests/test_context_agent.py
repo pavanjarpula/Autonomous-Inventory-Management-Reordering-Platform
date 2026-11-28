@@ -98,6 +98,20 @@ def test_category_default_applies_without_override(items, festival_calendar, fes
     assert ctx["uplift_multiplier"] == 1.5
 
 
+def test_category_match_ignores_whitespace_after_commas(festival_overrides, promotions):
+    # Google Calendar's converter writes "Festive, FMCG" with a space; the CSV
+    # writes "Festive,FMCG". Both must reach the same SKUs.
+    items = pd.DataFrame([dict(item_id="FM", item_name="Biscuits", category="FMCG")])
+    calendar = pd.DataFrame([
+        dict(date=pd.Timestamp("2026-03-04"), festival_name="Holi",
+             affected_categories="Festive, FMCG", uplift_multiplier=1.5, ramp_days_before=7),
+    ])
+    ctx = get_context("FM", pd.Timestamp("2026-03-04"), items, calendar,
+                      festival_overrides, promotions)
+    assert ctx["is_festival_window"] is True
+    assert ctx["uplift_multiplier"] == 1.5
+
+
 def test_irrelevant_category_is_unaffected(items, festival_calendar, festival_overrides, promotions):
     ctx = get_context("STAPLE", pd.Timestamp("2026-03-04"), items, festival_calendar, festival_overrides, promotions)
     assert ctx["is_festival_window"] is False

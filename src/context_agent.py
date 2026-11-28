@@ -24,7 +24,9 @@ def _relevant_festivals(item_id: str, category: str, festival_calendar: pd.DataF
     if not own.empty and "exclusive" in own.columns and own["exclusive"].any():
         return festival_calendar[festival_calendar["festival_name"].isin(override_names)]
 
-    category_match = festival_calendar["affected_categories"].str.split(",").apply(lambda cats: category in cats)
+    category_match = festival_calendar["affected_categories"].fillna("").str.split(",").apply(
+        lambda cats: category in [c.strip() for c in cats]
+    )
     return festival_calendar[festival_calendar["festival_name"].isin(override_names) | category_match]
 
 

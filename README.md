@@ -104,8 +104,8 @@ flowchart TB
     end
 
     subgraph HITL["Enhanced HITL — hitl.py"]
-        AUTO[AutoApprovalEngine<br/>low-risk auto-approve]
-        PER_ITEM[per_item_interrupt<br/>independent decisions]
+        AUTO[AutoApprovalEngine<br/>eligibility classification]
+        PER_ITEM[classify_per_item_decisions<br/>per-item classification]
         NOTIFY[WhatsAppNotifier<br/>email alerts]
     end
 
@@ -183,9 +183,11 @@ flowchart LR
     ASSESS --> FILTER[Filter to flagged items<br/>stockout risk or overstock]
     FILTER --> CONTEXT[Add context<br/>festivals, promos, trends]
     CONTEXT --> RANK[LLM ranks top 8<br/>urgency + rationale]
-    RANK --> AUTO_CHECK{Auto-approve?}
-    AUTO_CHECK -->|Low risk + low value| AUTO_ORDER[Auto-approved<br/>order placed]
+    RANK --> AUTO_CHECK{Auto-approval eligible?}
+    AUTO_CHECK -->|Low risk + low value| ELIGIBLE[Marked eligible<br/>still needs approval]
     AUTO_CHECK -->|Needs review| SHOW[Show to seller<br/>with approve/reject buttons]
+    ELIGIBLE --> SHOW
+
     SHOW --> DECIDE{Seller decides}
     DECIDE -->|Approve| ORDER[System drafts PO]
     DECIDE -->|Reject: qty too high| LOG_REJECT[Log rejection<br/>streak count +1]
@@ -195,7 +197,7 @@ flowchart LR
     STREAK -->|No| WAIT[Wait for next cycle]
     ADJUST --> WAIT
     ORDER --> WAIT
-    AUTO_ORDER --> NOTIFY_SEND[Send email notification<br/>summary of orders]
+    ORDER --> NOTIFY_SEND[Send email notification<br/>summary of orders]
     NOTIFY_SEND --> WAIT
     WAIT --> TOMORROW([Tomorrow morning<br/>repeat])
 ```
@@ -309,15 +311,17 @@ This boundary ensures:
 
 45-day holdout backtest, all 25 SKUs:
 
-| Policy | Stockout Days | Fill Rate | Capital Tied Up |
+| Policy | Stockout Days | Weighted Fill Rate | Capital Tied Up |
 |---|---|---|---|
 | Seller's own rule | 150 | 82.8% | ₹63,672 |
-| **SellerSense** | **171** | **80.2%** | **₹30,837** |
+| **SellerSense** | **172** | **80.2%** | **₹30,843** |
 | Plain reorder point | 302 | 64.3% | ₹20,235 |
 
-**SellerSense reaches 97% of the seller's fill rate at 48% of the working capital.**
+**SellerSense reaches 97% of the seller's fill rate on 48% of the capital.** The unweighted
+per-SKU average is effectively tied (0.805 vs 0.806), and SellerSense has 22 more stockout
+days — the win is cash freed, not availability across every measure.
 
-The shop owner frees ₹33,000 in cash for just 2.5% fill rate — a trade most would take.
+The shop owner frees ₹32,800 in cash for 2.6 points of weighted fill rate — a trade most would take.
 
 ---
 
@@ -375,6 +379,7 @@ export TWILIO_ACCOUNT_SID=your_sid
 export TWILIO_AUTH_TOKEN=your_token
 export TWILIO_WHATSAPP_FROM=+1234567890
 export TWILIO_EMAIL_FROM=your_email@twilio.email
+export NOTIFICATION_EMAIL=owner@example.com  # default recipient in the dashboard
 ```
 
 ---
@@ -440,7 +445,7 @@ export TWILIO_EMAIL_FROM=your_email@twilio.email
 | 2 | Tool calling with @tool decorators + multi-agent supervisor | ✅ Complete |
 | 3 | FAISS vector store + RAG-enhanced chatbot | ✅ Complete |
 | 4 | Google Calendar integration for dynamic festival detection | ✅ Complete |
-| 5 | Enhanced HITL - per-item interrupts + auto-approval + Email | ✅ Complete |
+| 5 | Enhanced HITL - per-item classification + auto-approval eligibility + Email | ✅ Complete |
 | 6 | Prophet enhancement - hierarchical priors + external regressors | ✅ Complete |
 
 ---

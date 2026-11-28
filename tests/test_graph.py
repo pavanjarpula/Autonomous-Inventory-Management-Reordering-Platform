@@ -193,6 +193,34 @@ def test_gather_signals_caps_to_the_most_severe_items(small_dataset):
     assert set(out["consumption_signals"]) == {"RISK1", "RISK2", "LOW"}  # the 3 most severe
 
 
+def test_gather_signals_cap_prefers_items_that_still_need_an_order(small_dataset):
+    # A covered item can have lower cover than an actionable one: its PO is on
+    # the way. It must not take a top-8 slot from an item needing a fresh order.
+    covered_item = pd.DataFrame([
+        dict(item_id="COVERED", item_name="Covered Item", category="Staples", supplier_id="S1",
+             unit_cost_inr=10, unit_price_inr=15),
+    ])
+    items = pd.concat([small_dataset["items"], covered_item], ignore_index=True)
+    covered_sales = pd.DataFrame([
+        dict(date=d, item_id="COVERED", units_sold=8, stockout_flag=0, on_hand_end=1)
+        for d in small_dataset["sales"].date.unique()
+    ])
+    sales = pd.concat([small_dataset["sales"], covered_sales], ignore_index=True)
+    purchase_orders = pd.DataFrame([
+        dict(item_id="COVERED", date_ordered=small_dataset["as_of"] - pd.Timedelta(days=1),
+             date_expected=small_dataset["as_of"] + pd.Timedelta(days=3), qty_ordered=100),
+    ])
+
+    node = make_gather_signals_node(
+        sales, items, small_dataset["suppliers"], small_dataset["festival_calendar"],
+        small_dataset["festival_overrides"], small_dataset["promotions"], max_items=1,
+        purchase_orders=purchase_orders,
+    )
+    out = node({"as_of_date": str(small_dataset["as_of"].date())})
+    assert set(out["consumption_signals"]) == {"LOW"}
+    assert out["consumption_signals"]["LOW"]["suggested_order_qty"] > 0
+
+
 def test_severity_key_sorts_infinite_cover_last_not_first():
     from graph import _severity_key
     no_demand_but_stocked = dict(risk="overstock", days_of_cover=None)
@@ -223,6 +251,23 @@ def test_reasoning_merge_pulls_quantity_from_engine_not_the_llm(small_dataset):
     expected_qty = assess_item("LOW", small_dataset["as_of"], small_dataset["sales"],
                                 small_dataset["items"], small_dataset["suppliers"])["suggested_order_qty"]
     assert rec["suggested_order_qty"] == expected_qty
+
+
+def test_recommendations_carry_what_auto_approval_needs(small_dataset):
+    from hitl import AutoApprovalEngine
+
+    fake_response = RankedRecommendations(recommendations=[
+        RankedItem(item_id="LOW", urgency="high", rationale="Nearly out of stock."),
+    ])
+    graph = build_graph(**{k: v for k, v in small_dataset.items() if k != "as_of"},
+                        llm=_FakeLLM(response=fake_response))
+    config = {"configurable": {"thread_id": "test-auto-approval-fields"}}
+    result = graph.invoke({"as_of_date": str(small_dataset["as_of"].date())}, config)
+
+    rec = result["ranked_recommendations"][0]
+    assert rec["unit_cost_inr"] == 10
+    assert rec["confidence"] >= 0.8
+    assert AutoApprovalEngine().should_auto_approve(rec)["auto_approve"] is True
 
 
 def test_reasoning_replaces_ungrounded_rationale_with_safe_fallback(small_dataset):

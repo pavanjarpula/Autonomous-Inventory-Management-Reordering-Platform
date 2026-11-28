@@ -57,6 +57,20 @@ class TestGoogleCalendar:
         df = events_to_festival_calendar([])
         assert len(df) == 0
 
+    def test_events_to_festival_calendar_covers_dataset_categories(self):
+        from google_calendar import events_to_festival_calendar
+        events = [{"summary": "Diwali", "start": {"date": "2026-10-20"}}]
+        df = events_to_festival_calendar(events)
+        categories = {c.strip() for c in df.iloc[0]["affected_categories"].split(",")}
+        assert {"Festive", "Staples", "FMCG", "Durables", "Accessories"} <= categories
+
+    def test_events_to_festival_calendar_sale_event_gets_durables(self):
+        from google_calendar import events_to_festival_calendar
+        events = [{"summary": "Great Indian Festival Sale", "start": {"date": "2026-10-05"}}]
+        df = events_to_festival_calendar(events)
+        categories = {c.strip() for c in df.iloc[0]["affected_categories"].split(",")}
+        assert "Durables" in categories
+
     def test_events_to_festival_calendar_unknown_festival(self):
         from google_calendar import events_to_festival_calendar
         events = [

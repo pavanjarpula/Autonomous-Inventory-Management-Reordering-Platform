@@ -11,8 +11,9 @@ interrupt, then applies each approve/reject directly through
 feedback_agent.submit_feedback(), which is where the real per-item logic
 (hysteresis, clamping) actually lives.
 
-Defaults to CACHED model responses (data/demo_llm_cache.json, built by
-record_demo_cache.py) so the walkthrough never depends on a live call.
+Defaults to the live model when a provider key is configured (the demo cache is
+not shipped with the repo); falls back to cached responses when no provider is
+available. Cached mode uses data/demo_llm_cache.json built by record_demo_cache.py.
 
 LangSmith integration: each graph run includes metadata for tracing.
 Set LANGCHAIN_TRACING_V2=true and LANGCHAIN_API_KEY to enable tracing.
@@ -29,6 +30,7 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from langchain_core.runnables import RunnableConfig
 
 # Push LangSmith secrets from Streamlit Cloud into os.environ so
 # langsmith.traceable picks them up at import / run time.
@@ -50,6 +52,7 @@ from chatbot import respond
 from context_agent import get_context
 from engine import assess_item, days_to_next_arrival, on_order_qty
 from feedback_agent import REASON_CODES, default_parameters, submit_feedback
+from google_calendar import load_festival_data
 from graph import build_graph
 from hitl import AutoApprovalEngine, WhatsAppNotifier
 from llm_cache import CachedLLM
@@ -75,6 +78,19 @@ BACKTEST_PATH = DATA / "backtest_results.csv"
 
 STORE_NAME = "Meera General Store"
 STORE_SUBTITLE = "Single storefront · 25 SKUs · 5 suppliers"
+
+
+def _get_setting(key: str, default: str = "") -> str:
+    value = os.environ.get(key)
+    if value:
+        return value
+    try:
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
+
+
+NOTIFICATION_EMAIL = _get_setting("NOTIFICATION_EMAIL")
 
 st.set_page_config(page_title="SellerSense", page_icon="📦", layout="wide")
 
@@ -119,7 +135,7 @@ def load_data():
         sales=pd.read_csv(DATA / "daily_sales.csv", parse_dates=["date"]),
         items=pd.read_csv(DATA / "items.csv"),
         suppliers=pd.read_csv(DATA / "suppliers.csv"),
-        festival_calendar=pd.read_csv(DATA / "festival_calendar.csv", parse_dates=["date"]),
+        festival_calendar=load_festival_data(DATA / "festival_calendar.csv"),
         festival_overrides=pd.read_csv(DATA / "festival_item_overrides.csv"),
         promotions=pd.read_csv(DATA / "promotions.csv", parse_dates=["date"]),
         # needed to net off stock already in transit -- without it the same order
@@ -191,11 +207,12 @@ st.sidebar.markdown(f"### {STORE_NAME}")
 st.sidebar.caption(STORE_SUBTITLE)
 st.sidebar.divider()
 
-model_mode = st.sidebar.radio("Model", ["Cached (demo-safe)", "Live model"], index=0,
-                              help="Cached replays recorded responses so the walkthrough never "
-                                   "waits on a model. Live calls the provider directly.")
-
 usable = available_providers()
+model_mode = st.sidebar.radio(
+    "Model", ["Cached (demo-safe)", "Live model"], index=1 if usable else 0,
+    help="Live is selected automatically when a provider key is configured. Cached mode needs "
+         "data/demo_llm_cache.json, which is not shipped with the app.",
+)
 live_provider = None
 if model_mode == "Live model":
     if usable:
@@ -231,30 +248,29 @@ if st.sidebar.button("Reset feedback history", disabled=not n_logged, width="str
 # ---------------------------------------------------------------- review
 
 def get_llm():
+    provider = live_provider or (usable[0] if usable else None)
     real = None
-    if live_provider:
+    if provider:
         try:
-            real = make_llm(live_provider)
+            real = make_llm(provider)
         except Exception as e:
-            st.session_state.review_error = f"Couldn't reach {live_provider}: {e}"
+            st.session_state.review_error = f"Couldn't reach {provider}: {e}"
+    if model_mode == "Live model" and real is not None:
+        return real
     return CachedLLM(CACHE_PATH, real_llm=real, record=False)
 
 
 def run_review():
     st.session_state.review_error = None
-    try:
-        from langsmith import RunnableConfig
-        tracing_config = RunnableConfig(
-            tags=["dashboard", f"date-{as_of.date()}"],
-            metadata={
-                "provider": live_provider if live_provider else "cached",
-                "n_items": len(d["items"]),
-                "run_type": "dashboard_review",
-            }
-        )
-    except ImportError:
-        tracing_config = None
-    
+    tracing_config = RunnableConfig(
+        tags=["dashboard", f"date-{as_of.date()}"],
+        metadata={
+            "provider": live_provider if live_provider else "cached",
+            "n_items": len(d["items"]),
+            "run_type": "dashboard_review",
+        }
+    )
+
     graph = build_graph(d["sales"], d["items"], d["suppliers"], d["festival_calendar"],
                          d["festival_overrides"], d["promotions"], get_llm(),
                          params_by_item=st.session_state.params_by_item,
@@ -377,17 +393,18 @@ if section == "Recommendations":
     if recs:
         classification = auto_approval_engine.classify_recommendations(recs)
         if classification.get("auto_approve"):
-            with st.expander(f"✅ {len(classification['auto_approve'])} items auto-approved (low risk)", expanded=False):
+            with st.expander(f"✅ {len(classification['auto_approve'])} items eligible for auto-approval", expanded=False):
                 for item in classification["auto_approve"]:
                     st.write(f"• **{item['item_name']}** - {item['suggested_order_qty']} units (₹{item['suggested_order_qty'] * item.get('unit_cost_inr', 0):,})")
-                st.caption("These items meet auto-approval criteria: low risk, low value, high confidence.")
+                st.caption("Low risk, low value, high deterministic confidence. Classification only — "
+                           "no order is placed until you approve it below.")
 
     # Email notification section
     if recs and email_notifier.available:
         st.divider()
         notif_col1, notif_col2 = st.columns([1, 3])
         with notif_col1:
-            recipient_email = st.text_input("Notification email", value="mepavaniitkgp@gmail.com", key="notif_email")
+            recipient_email = st.text_input("Notification email", value=NOTIFICATION_EMAIL, key="notif_email")
         with notif_col2:
             if st.button("📧 Send Daily Summary Email", type="secondary", width="stretch"):
                 with st.spinner("Sending email..."):
@@ -528,10 +545,10 @@ if section == "Ask":
                     logger.warning(f"RAG retrieval failed: {e}")
 
             # Chatbot (respond() adds classify_intent + answer_question as children)
-            result = respond(get_llm(), question, all_items, context)
+            result = respond(get_llm(), question, all_items, context, rag_context=rag_context)
 
-            if rag_context and rag_context != "No relevant context found.":
-                result["text"] += f"\n\n📚 *Additional context from knowledge base:*"
+            if rag_context and rag_context != "No relevant context found." and result["kind"] == "answer":
+                result["text"] += "\n\n📚 *Knowledge-base context included in this answer.*"
 
             top_run._extra_outputs = {
                 "kind": result.get("kind", ""),
@@ -558,9 +575,14 @@ if section == "Evidence":
         bt = pd.read_csv(BACKTEST_PATH)
         summary = bt.groupby("policy").agg(
             stockout_days=("stockout_days", "sum"),
-            fill_rate=("fill_rate", "mean"),
+            sku_mean_fill_rate=("fill_rate", "mean"),
             capital=("avg_capital_tied_up", "sum"),
-        ).round(3).reindex(["seller", "plain_rop", "context_aware"])
+            units_short=("units_short", "sum"),
+            total_demand=("total_demand", "sum"),
+        ).reindex(["seller", "plain_rop", "context_aware"])
+        summary["weighted_fill_rate"] = (
+            1 - summary["units_short"] / summary["total_demand"]
+        ).round(3)
 
         label = {"seller": "What the seller actually did",
                  "plain_rop": "Textbook reorder point",
@@ -576,19 +598,32 @@ if section == "Evidence":
         # rendered as markdown rather than st.dataframe: the dataframe widget
         # would not give the policy names enough column width to be readable,
         # and this is the table the whole credibility argument rests on
-        md = ["| Policy | Stockout days | Fill rate | Capital tied up |",
+        md = ["| Policy | Stockout days | Weighted fill rate | Capital tied up |",
               "|---|---:|---:|---:|"]
         for policy in summary.index:
             row = summary.loc[policy]
             name = f"**{label[policy]}**" if policy == "context_aware" else label[policy]
-            md.append(f"| {name} | {int(row.stockout_days)} | {row.fill_rate:.3f} | "
+            md.append(f"| {name} | {int(row.stockout_days)} | {row.weighted_fill_rate:.3f} | "
                       f"{rupees(row.capital)} |")
         st.markdown("\n".join(md))
-        st.caption("")
+        seller = summary.loc["seller"]
+        context = summary.loc["context_aware"]
+        st.caption(
+            f"Fill rate above is demand-weighted (units served ÷ units demanded). "
+            f"Unweighted per-SKU average: SellerSense {context.sku_mean_fill_rate:.3f} "
+            f"vs seller {seller.sku_mean_fill_rate:.3f}."
+        )
 
-        st.markdown("**SellerSense beats what the seller actually did on all three at once** — "
-                    "fewer stockouts, higher fill rate, and less cash tied up. Against the textbook "
-                    "reorder point it trades capital for availability, which is the intended trade.")
+        fill_share = context.weighted_fill_rate / seller.weighted_fill_rate
+        capital_share = context.capital / seller.capital
+        st.markdown(
+            f"**SellerSense reaches {fill_share:.0%} of the fill rate on "
+            f"{capital_share:.0%} of the capital.** It has "
+            f"{int(context.stockout_days - seller.stockout_days)} more stockout days "
+            f"({int(context.stockout_days)} vs {int(seller.stockout_days)}), with essentially "
+            "the same average per-SKU fill rate. Against the textbook reorder point it trades "
+            "capital for availability, which is the intended trade."
+        )
 
         raincoat = bt[bt.item_name == "Raincoat"].set_index("policy")["fill_rate"]
         if {"plain_rop", "context_aware"} <= set(raincoat.index):

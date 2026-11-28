@@ -30,19 +30,22 @@ logger = get_logger(__name__, extra_data={"module": "google_calendar"})
 
 # Festival-to-category mapping for the 25-SKU dataset
 FESTIVAL_CATEGORY_MAP = {
-    "Diwali": ["FMCG", "Staples", "Personal Care"],
-    "Eid": ["FMCG", "Staples"],
-    "Holi": ["FMCG", "Personal Care"],
-    "Navratri": ["FMCG", "Staples"],
-    "Raksha Bandhan": ["FMCG", "Personal Care"],
-    "Christmas": ["FMCG", "Personal Care"],
-    "Pongal": ["Staples", "FMCG"],
-    "Onam": ["FMCG", "Staples"],
-    "Dussehra": ["FMCG", "Staples"],
-    "Janmashtami": ["FMCG", "Staples"],
-    "Ganesh Chaturthi": ["FMCG", "Staples"],
-    "Independence Day": ["FMCG"],
-    "Republic Day": ["FMCG"],
+    "Great Indian Festival Sale": ["FMCG", "Staples", "Durables", "Accessories"],
+    "Christmas & New Year": ["Festive", "FMCG", "Personal Care", "Accessories"],
+    "Raksha Bandhan": ["Festive", "FMCG", "Accessories"],
+    "Ganesh Chaturthi": ["Festive", "FMCG", "Staples"],
+    "Independence Day": ["FMCG", "Staples", "Durables", "Accessories"],
+    "Makar Sankranti": ["Festive", "Staples"],
+    "Diwali": ["Festive", "Staples", "FMCG", "Durables", "Accessories"],
+    "Navratri": ["Festive", "FMCG", "Staples"],
+    "Dussehra": ["Festive", "FMCG", "Staples", "Durables"],
+    "Janmashtami": ["Festive", "FMCG", "Staples"],
+    "Christmas": ["Festive", "FMCG", "Personal Care", "Accessories"],
+    "Republic Day": ["FMCG", "Staples", "Durables"],
+    "Eid": ["Festive", "FMCG", "Staples"],
+    "Holi": ["Festive", "FMCG", "Personal Care"],
+    "Pongal": ["Festive", "Staples", "FMCG"],
+    "Onam": ["Festive", "FMCG", "Staples"],
 }
 
 DEFAULT_UPLIFT = 1.4
@@ -202,9 +205,10 @@ def events_to_festival_calendar(
         except Exception:
             continue
 
-        # Find matching category
+        # Find matching category, longest festival name first so a specific name
+        # like "Christmas & New Year" wins over the shorter "Christmas"
         affected_categories = "FMCG"  # default
-        for festival_name, categories in category_map.items():
+        for festival_name, categories in sorted(category_map.items(), key=lambda kv: len(kv[0]), reverse=True):
             if festival_name.lower() in summary.lower():
                 affected_categories = ", ".join(categories)
                 break

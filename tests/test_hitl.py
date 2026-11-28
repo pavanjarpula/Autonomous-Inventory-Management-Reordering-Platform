@@ -4,7 +4,7 @@ Tests for src/hitl.py (Phase 5: Enhanced HITL).
 Tests cover:
 - Auto-approval engine logic
 - WhatsApp notification setup
-- Per-item interrupt pattern
+- Per-item classification (not a LangGraph interrupt)
 """
 
 import sys
@@ -159,8 +159,8 @@ class TestWhatsAppNotifier:
         assert "not configured" in result["error"]
 
 
-class TestPerItemInterrupt:
-    """Tests for per_item_interrupt."""
+class TestPerItemClassification:
+    """Tests for classify_per_item_decisions (legacy alias per_item_interrupt)."""
 
     def test_per_item_interrupt_returns_structure(self):
         from hitl import per_item_interrupt
